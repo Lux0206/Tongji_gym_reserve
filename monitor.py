@@ -5,8 +5,11 @@ import threading
 import time
 from datetime import date as date_cls, datetime, timedelta
 
-from api_client import SLOT_LABELS
+from api_client import IamLoginError, SLOT_LABELS, SessionExpired
 from core import Engine
+from requests.exceptions import (ConnectionError as RequestsConnectionError,
+                                 SSLError as RequestsSSLError,
+                                 Timeout as RequestsTimeout)
 
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -21,6 +24,40 @@ def cn_date(date_str: str) -> str:
 
 def fmt_slot(idx: int) -> str:
     return SLOT_LABELS[idx] if 0 <= idx < len(SLOT_LABELS) else str(idx)
+
+
+def friendly_error(e: Exception) -> str:
+    """把底层异常翻译成能直接照着排查的提示"""
+    msg = str(e)
+    if isinstance(e, IamLoginError):
+        m = msg
+        for prefix in ("IAM 登录失败: ", "IAM 登录失败："):
+            if m.startswith(prefix):
+                m = m[len(prefix):]
+        return f"统一身份认证登录失败：{m}"
+    if isinstance(e, SessionExpired):
+        if msg.startswith(("接口", "重新登录")):
+            return msg
+        return f"接口异常：{msg}"
+    if isinstance(e, RequestsSSLError):
+        return f"TLS/证书错误：{msg}"
+    if isinstance(e, RequestsTimeout):
+        return "请求超时：网络慢或学校服务器无响应"
+    if isinstance(e, RequestsConnectionError):
+        low = msg.lower()
+        if ("getaddrinfo failed" in low or "name resolution" in low
+                or "failed to resolve" in low or "nodename nor servname" in low):
+            return "无法解析学校域名：请连接校园网或同济 VPN"
+        if "connection refused" in low:
+            return "连接被拒绝：可能被网络或防火墙拦截"
+        if "certificate" in low or "ssl" in low:
+            return f"TLS/证书错误：{msg}"
+        return f"网络连接失败：{msg}"
+    if isinstance(e, PermissionError):
+        return f"只读白名单拒绝：{msg}"
+    if isinstance(e, RuntimeError):
+        return f"接口返回错误：{msg}"
+    return f"{type(e).__name__}: {msg}"
 
 
 class Monitor:
@@ -62,8 +99,9 @@ class Monitor:
         try:
             result = engine.scan(venue, detail="full" if full else "cheap")
         except Exception as e:
-            self.store.log("ERROR", f"{venue['name']} 扫描失败：{type(e).__name__}: {e}")
-            return {"ok": False, "venue_id": venue["id"], "msg": f"扫描失败：{e}"}
+            err = friendly_error(e)
+            self.store.log("ERROR", f"{venue['name']} 扫描失败：{err}")
+            return {"ok": False, "venue_id": venue["id"], "msg": err}
         elapsed = time.time() - t0
 
         srv = date_cls.fromisoformat(result["server_date"])

@@ -18,7 +18,7 @@ from flask import Flask, jsonify, render_template, request
 
 from api_client import SLOT_LABELS
 from core import status_text
-from monitor import Monitor, cn_date
+from monitor import Monitor, cn_date, friendly_error
 from notify import Notifier
 from store import Store, deep_merge
 
@@ -94,7 +94,7 @@ class Worker(threading.Thread):
             try:
                 self._tick()
             except Exception as e:
-                STATE["last_error"] = f"{type(e).__name__}: {e}"
+                STATE["last_error"] = friendly_error(e)
                 store.log("ERROR", f"后台线程异常：{STATE['last_error']}")
                 time.sleep(5)
             time.sleep(1)
@@ -430,7 +430,7 @@ def api_availability():
             STATE["avail"][vid] = _availability_payload(venue)
             STATE["avail_ts"][vid] = time.time()
         except Exception as e:
-            return jsonify({"ok": False, "msg": f"查询失败：{e}"}), 500
+            return jsonify({"ok": False, "msg": f"查询失败：{friendly_error(e)}"}), 500
     return jsonify({"ok": True, **STATE["avail"][vid]})
 
 

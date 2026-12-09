@@ -6,6 +6,7 @@
 """
 import base64
 import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 from Crypto.Cipher import PKCS1_v1_5
@@ -34,6 +35,47 @@ JSON_ALLOW = (
     "/manage/fieldDetail/queryFieldSituation",
     "/tbReservation/tbReservation/getReservation",
 )
+GET_ALLOW = (
+    "/venue/personal/personalOrderlist",
+)
+
+# 错误信息里不打印这些查询参数，避免泄露登录态
+_SENSITIVE_QUERY_KEYS = {"code", "state", "authnlckey", "token", "ticket", "session", "sid", "jsessionid"}
+
+
+def _safe_url(url: str) -> str:
+    try:
+        parts = urlsplit(url or "")
+        query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                 if k.lower() not in _SENSITIVE_QUERY_KEYS]
+        return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                           urlencode(query), parts.fragment))
+    except Exception:
+        return url or ""
+
+
+def _response_hint(r) -> str:
+    """把非 JSON 响应翻译成人能看懂的诊断信息"""
+    ct = (r.headers.get("content-type") or "").lower()
+    final = _safe_url(getattr(r, "url", "") or "")
+    host = urlsplit(final).netloc.lower()
+    code = getattr(r, "status_code", 0)
+    bits = [f"HTTP {code}", f"Content-Type={ct or '空'}"]
+    if host:
+        bits.append(f"最终主机={host}")
+    if "iam.tongji.edu.cn" in host:
+        bits.append("被重定向到统一身份认证登录页")
+    elif host and "stadium.tongji.edu.cn" not in host:
+        bits.append("被重定向到其他页面（可能是校园网/VPN 认证页）")
+    if code == 401:
+        bits.append("未登录/会话失效")
+    elif code == 403:
+        bits.append("被网关拒绝（可能是风控或权限问题）")
+    elif 500 <= code < 600:
+        bits.append("服务器/网关错误")
+    if "text/html" in ct:
+        bits.append("返回 HTML 而非 JSON")
+    return "，".join(bits)
 
 
 class IamLoginError(Exception):
@@ -150,16 +192,33 @@ class ReadOnlyClient:
         r = self.s.post(url, data=data, headers={
             "Content-Type": "application/x-www-form-urlencoded;charset=utf-8"}, timeout=10)
         if "json" not in r.headers.get("content-type", "").lower():
-            raise SessionExpired("接口返回非 JSON")
-        return r.json()
+            raise SessionExpired(f"接口返回非 JSON：{_response_hint(r)}")
+        try:
+            return r.json()
+        except ValueError as e:
+            raise SessionExpired(f"接口返回内容不是合法 JSON：{_response_hint(r)}") from e
 
     def _json(self, url: str, data: dict):
         self._guard(url, JSON_ALLOW)
         r = self.s.post(url, json=data, headers={
             "Content-Type": "application/json;charset=utf-8"}, timeout=10)
         if "json" not in r.headers.get("content-type", "").lower():
-            raise SessionExpired("接口返回非 JSON")
-        return r.json()
+            raise SessionExpired(f"接口返回非 JSON：{_response_hint(r)}")
+        try:
+            return r.json()
+        except ValueError as e:
+            raise SessionExpired(f"接口返回内容不是合法 JSON：{_response_hint(r)}") from e
+
+    def get_json(self, url: str, **kwargs):
+        """只读 GET（仅用于订单列表），同样受白名单限制"""
+        self._guard(url, GET_ALLOW)
+        r = self.s.get(url, **kwargs)
+        if "json" not in r.headers.get("content-type", "").lower():
+            raise SessionExpired(f"接口返回非 JSON：{_response_hint(r)}")
+        try:
+            return r.json()
+        except ValueError as e:
+            raise SessionExpired(f"接口返回内容不是合法 JSON：{_response_hint(r)}") from e
 
     def current_user(self) -> dict:
         return self.s.get(f"{BASE}/system/user/currentUser", timeout=10).json()

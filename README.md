@@ -78,7 +78,7 @@ python webapp.py
 - ❌ 两单连约
 
 `api_client.py` 只保留登录和查询，底层 `_form`/`_json` 带 URL 白名单；`core.py` 没有 `book`；`monitor.py` 没有自动抢。
-旧的 `grab.py`、`grabber.py`、`calib_solve.py`、旧配置已移到 `archive/`，运行目录不会导入。
+旧的 `grab.py`、`grabber.py`、`calib_solve.py` 和旧配置已删除，运行目录不包含任何下单代码。
 
 ## 七、邮箱设置（QQ 邮箱）
 

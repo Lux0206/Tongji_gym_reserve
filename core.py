@@ -34,24 +34,32 @@ class Engine:
         self.session = iam_login(self.cfg["username"], self.cfg["password"])
         self.client = ReadOnlyClient(self.session)
 
-    def call(self, fn, *args, **kwargs):
+    def call(self, method: str, *args, **kwargs):
+        """按方法名调用客户端；会话失效时重登，并用新客户端重试一次"""
         self.login()
         try:
-            return fn(*args, **kwargs)
-        except SessionExpired:
-            self.login(force=True)
-            return fn(*args, **kwargs)
+            return getattr(self.client, method)(*args, **kwargs)
+        except SessionExpired as e:
+            first = str(e)
+            try:
+                self.login(force=True)
+            except Exception as le:
+                raise SessionExpired(f"{first}；重新登录失败：{le}") from le
+            try:
+                return getattr(self.client, method)(*args, **kwargs)
+            except SessionExpired as e2:
+                raise SessionExpired(f"{first}；重新登录后仍失败：{e2}") from e2
 
     def server_date(self) -> date_cls:
         self.login()
-        srv = self.call(self.client.server_now)
+        srv = self.call("server_now")
         return srv.astimezone().date()
 
     def scan(self, venue: dict, detail: str = "cheap") -> dict:
         """扫描单个场馆；detail: cheap=跳过全满日期; full=全部查明细"""
         self.login()
         server_date = self.server_date()
-        dates = self.call(self.client.query_dates, venue, server_date)
+        dates = self.call("query_dates", venue, server_date)
         requests = 1
         out = []
         for d in dates:
@@ -64,7 +72,7 @@ class Engine:
                 "fields": None,
             }
             if detail == "full" or not item["is_all"]:
-                fields = self.call(self.client.query_situation,
+                fields = self.call("query_situation",
                                    venue, d["date"], d["dateId"])
                 requests += 1
                 item["fields"] = fields
@@ -75,23 +83,23 @@ class Engine:
     def date_detail(self, venue: dict, date_str: str) -> dict | None:
         self.login()
         server_date = self.server_date()
-        dates = self.call(self.client.query_dates, venue, server_date)
+        dates = self.call("query_dates", venue, server_date)
         day = next((d for d in dates if d["date"] == date_str and d.get("dateId")), None)
         if not day:
             return None
-        fields = self.call(self.client.query_situation, venue, date_str, day["dateId"])
+        fields = self.call("query_situation", venue, date_str, day["dateId"])
         return {"date": date_str, "date_id": day["dateId"], "fields": fields}
 
     def order_list(self, page_size: int = 50) -> list:
         self.login()
-        r = self.call(self.session.get,
+        r = self.call("get_json",
                       f"{BASE}/venue/personal/personalOrderlist",
                       params={"pageNo": 1, "pageSize": page_size}, timeout=10)
         return (r.json().get("records") or [])
 
     def reservation_limits(self, venue: dict) -> dict:
         self.login()
-        r = self.call(self.client._json,
+        r = self.call("_json",
                       f"{BASE}/tbReservation/tbReservation/getReservation"
                       f"?id={venue['tension']}", {})
         d = r.get("data") or {}
@@ -104,7 +112,7 @@ class Engine:
 
     def is_arrears(self) -> bool:
         self.login()
-        return bool(self.call(self.client.is_arrears))
+        return bool(self.call("is_arrears"))
 
     def quota(self, venue: dict, target_date: str) -> dict:
         limits = self.reservation_limits(venue)
